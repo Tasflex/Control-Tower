@@ -1,40 +1,25 @@
-use tokio::net::{TcpListener, TcpStream};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-type RunwayLog = Arc<Mutex<HashMap<String, String>>>;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use control_tower::ShardedDb;
 
 #[tokio::main]
 async fn main(){
-    let listener = TcpListener::bind("127.0.0.1:8080").await.unwrap();
-    
-    let master_log :RunwayLog = Arc::new(Mutex::new(HashMap::new()));
+    // * We create 16 shards. Now 16 threads can work in parralel!
+    let shared_db = Arc::new(ShardedDb::new(16));
 
-    println!("The Tower is online, Master Log created successfully");
+    let key = "Runway_Alpha";
+    let value = "Cleared";
 
-    loop{
-        let (socket, _) = listener.accept().await.unwrap();
-        let small_log = master_log.clone();
+    // * Usage : Find the right shard and lock only that one.
+    let shard_index = shared_db.get_shard_index(key);
+    let mut shard = shared_db.shards[shard_index].lock().unwrap();
 
-        tokio::spawn(async move{
-              handle_plane(socket,small_log).await;
-        });
-
-    }
+    shard.insert(key.to_string(), value.to_string());
+    println!("Key {} saved to shard #{}", key, shard_index)
 }
 
-async fn handle_plane(mut _socket : TcpStream, log:RunwayLog){
-    println!("Simulating plane landing");
 
-    {
-        let mut log_guard = log.lock().unwrap();
-        log_guard.insert ("Runway".to_string(), "Occupied".to_string());
-        println!("Log Updated: Runway A is now occupied")
-        
-    }
-
-    tokio::time::sleep(Duration::from_secs(2)).await;
-}
 
 
