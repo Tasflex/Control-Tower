@@ -1,25 +1,61 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-use control_tower::ShardedDb;
+use control_tower::{TowerCommand};
+use tokio::sync::{mpsc, oneshot};
+use std::time::Duration;
+
+
+
+
+async fn run_manager(mut rx: mpsc::Receiver<TowerCommand>){
+let mut airport_open = true;
+let mut landed_planes = Vec::new();
+
+while let Some(cmd) = rx.recv().await{
+    match cmd{
+        TowerCommand::RequestLanding{plane_id, resp} =>{
+landed_planes.push(plane_id.clone());
+println!("Tower Log: Plane {plane_id} has landed");
+
+// * Send a reply back to a specific plane.
+
+let _ = resp.send(format!("Confirmed, {}. Welcome home!", plane_id));
+        }
+        TowerCommand::CheckStatus {resp} =>{
+            let _ = resp.send(airport_open);
+        }
+    }
+}
+
+}
 
 #[tokio::main]
 async fn main(){
-    // * We create 16 shards. Now 16 threads can work in parralel!
-    let shared_db = Arc::new(ShardedDb::new(16));
+    // * Create a channel with a capacity of 32 (Backpressure!)
+    let (tx, rx) = mpsc::channel(32);
 
-    let key = "Runway_Alpha";
-    let value = "Cleared";
 
-    // * Usage : Find the right shard and lock only that one.
-    let shard_index = shared_db.get_shard_index(key);
-    let mut shard = shared_db.shards[shard_index].lock().unwrap();
+    // * Spawn The manager(Controller)
+    tokio::spawn(async move{
+        run_manager(rx).await;
+    });
 
-    shard.insert(key.to_string(), value.to_string());
-    println!("Key {} saved to shard #{}", key, shard_index)
+    // * Simulate a plane (Client);
+    let tx_plane1 = tx.clone();
+    tokio::spawn(async move{
+        // * Create a One Shot for the Reply!
+
+    let (resp_tx, resp_rx) = oneshot::channel();
+
+    let msg = TowerCommand::RequestLanding{
+        plane_id: "Flight-777".to_string(),
+        resp : resp_tx,
+    };
+
+tx_plane1.send(msg).await.unwrap();
+
+let reply = resp_rx.await.unwrap();
+println!("Pilot 777 Radio: {}", reply);
+    });
+
+    tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+
 }
-
-
-
-
