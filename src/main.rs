@@ -1,61 +1,75 @@
-use control_tower::{TowerCommand};
+use control_tower::Command;
+
 use tokio::sync::{mpsc, oneshot};
-use std::time::Duration;
-
-
-
-
-async fn run_manager(mut rx: mpsc::Receiver<TowerCommand>){
-let mut airport_open = true;
-let mut landed_planes = Vec::new();
-
-while let Some(cmd) = rx.recv().await{
-    match cmd{
-        TowerCommand::RequestLanding{plane_id, resp} =>{
-landed_planes.push(plane_id.clone());
-println!("Tower Log: Plane {plane_id} has landed");
-
-// * Send a reply back to a specific plane.
-
-let _ = resp.send(format!("Confirmed, {}. Welcome home!", plane_id));
-        }
-        TowerCommand::CheckStatus {resp} =>{
-            let _ = resp.send(airport_open);
-        }
-    }
-}
-
-}
+use mini_redis::client;
 
 #[tokio::main]
 async fn main(){
-    // * Create a channel with a capacity of 32 (Backpressure!)
-    let (tx, rx) = mpsc::channel(32);
+    // * Create a new channel with a capacity 32.
+    let(tx, mut rx) = mpsc::channel(32);
+    let tx2 = tx.clone();
 
 
-    // * Spawn The manager(Controller)
-    tokio::spawn(async move{
-        run_manager(rx).await;
-    });
 
-    // * Simulate a plane (Client);
-    let tx_plane1 = tx.clone();
-    tokio::spawn(async move{
-        // * Create a One Shot for the Reply!
+let manager = tokio::spawn(async move{
+    let mut client = client::connect("127.0.0.1:6379").await.unwrap();
 
+    // * Start Receiving Messages
+while let Some(cmd) = rx.recv().await{
+    match cmd{
+       Command::Get{key, resp} =>{
+        let res = client.get(&key).await;
+        // *Ignore Errors.
+        let _ = resp.send(res);
+       }
+       Command::Set{key, val, resp}=>{
+        let res = client.set(&key, val).await;
+        // * Ignore Errors.
+        let _ = resp.send(res);
+       }
+    }
+}
+});
+
+// * Spawn 2 tasks, one setting a value and the other querying for key that was set.
+
+let t1 = tokio::spawn(async move{
     let (resp_tx, resp_rx) = oneshot::channel();
-
-    let msg = TowerCommand::RequestLanding{
-        plane_id: "Flight-777".to_string(),
+    let cmd = Command::Get{
+        key : "foo".to_string(),
         resp : resp_tx,
     };
 
-tx_plane1.send(msg).await.unwrap();
+    // * Send the Get Request.
+    if tx.send(cmd).await.is_err(){
+        eprintln!("Connection task shutdown");
+        return;
+    }
 
-let reply = resp_rx.await.unwrap();
-println!("Pilot 777 Radio: {}", reply);
-    });
+    // * Await the Response
+    let res = resp_rx.await;
+    println!("Got (Get) = {:?}", res);
 
-    tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+});
 
+let t2 = tokio::spawn(async move{
+let (resp_tx, resp_rx) = oneshot::channel();
+let cmd = Command::Set{
+    key: "foo".to_string(),
+    val : "bar".into(),
+    resp: resp_tx,
+};
+// * Send the SET request.
+if tx2.send(cmd).await.is_err(){
+    eprintln!("Connection task shutdown");
+    return;
+}
+
+let res = resp_rx.await;
+println!("GOT (Set) = {:?}", res);
+});
+
+t1.await.unwrap();
+t2.await.unwrap();
+manager.await.unwrap();
 }

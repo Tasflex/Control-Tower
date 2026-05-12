@@ -1,17 +1,18 @@
+use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot};
-
-type Responder<T> = oneshot::Sender<T>;
+use mini_redis::{client};
 
 #[derive(Debug)]
-pub enum TowerCommand{
-    // * Get Command
-    RequestLanding{
-       plane_id: String,
-       resp: Responder<String>
+pub enum Command{
+    Get{
+        key: String,
+        resp: Responder<Option<Bytes>>,
     },
-
-    CheckStatus{
-        resp: Responder<bool>,
+    Set{
+        key: String,
+        val: Bytes,
+        resp: Responder<()>,
     }
 }
 
+type Responder<T> = oneshot::Sender<mini_redis::Result<T>>;
